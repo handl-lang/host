@@ -1,10 +1,12 @@
----
-title: PL-0004 — Effects as ambient modes (MTT completion)
-type: plan
- date: 2026-11-25
- refs: [pl-0002, pl-0003, ADR-0153, ADR-0158, ADR-0203, ADR-0207, design/effects-ambient-modes.md]
- status: approved-direction
----
++++
+id = "PL-004"
+title = "Effects as ambient modes (MTT completion)"
+status = "open"
+created = "2026-11-25"
+owner = "devin"
+priority = "high"
+links = ["ADR-0153", "ADR-0158", "ADR-0203", "ADR-0207", "PL-002", "PL-003"]
++++
 
 # PL-0004 — Effects as ambient modes
 
