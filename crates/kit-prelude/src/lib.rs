@@ -1101,9 +1101,9 @@ fn escape_handl_string(s: &str) -> String {
 }
 
 /// Strip `--` comment lines from `greet.hnl` so the embedded source parses
-/// as a bare expression. The data file's header comment documents the
-/// definition but is not valid inside the applied `(greet)(name)` form the
-/// Pratt parser evaluates, so it is removed before evaluation.
+/// as a bare program. The data file's header comment documents the
+/// definition but is not valid inside the applied form the Pratt parser
+/// evaluates, so it is removed before evaluation.
 fn strip_comment_lines(src: &str) -> String {
     src.lines()
         .filter(|line| {
@@ -1117,12 +1117,15 @@ fn strip_comment_lines(src: &str) -> String {
 /// Evaluate the handl-authored `greet` applied to `name` and return the
 /// resulting greeting string.
 ///
-/// Reuses a cached per-thread minimal runtime; only the small applied
-/// expression `(greet.hnl)(name)` is lexed/parsed/evaluated per call.
+/// Reuses a cached per-thread minimal runtime; only the small program
+/// `<greet.hnl>\ngreet(name)` — the `export` declaration followed by the
+/// application as the last expression — is lexed/parsed/evaluated per
+/// call (P-015: `index.hnl` is canonical `export` form, not a bare
+/// arrow, so it cannot be applied in expression position).
 fn greet_via_handl(name: &str) -> Result<String, EvalError> {
     let escaped = escape_handl_string(name);
     let greet_src = strip_comment_lines(GREET_HNL);
-    let source = format!("({greet_src})(\"{escaped}\")");
+    let source = format!("{greet_src}\ngreet(\"{escaped}\")");
     GREET_RUNTIME.with(|cell| {
         let mut slot = cell.borrow_mut();
         let runtime = slot.get_or_insert_with(|| {

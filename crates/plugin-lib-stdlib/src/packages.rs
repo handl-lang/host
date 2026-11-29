@@ -158,20 +158,18 @@ const ENTROPY_MODULE: ModuleSpec = ModuleSpec {
 // `include_str!`s.
 // ---------------------------------------------------------------------------
 
-/// Raw source of `lib-hello/src/index.hnl` — a bare arrow
-/// (`name ~> "Hello, " + name + "!"`), consumed by `handl-kit-canonical`'s
-/// `greet` bridge. Vendored by `build.rs` like every other `lib-*` row
-/// (the const-only `handl-lib-hello` crate is retired — ADR-0160 P3).
+/// Raw source of `lib-hello/src/index.hnl` — a canonical
+/// `export greet: String ~> String := …` module (P-015), consumed by
+/// `handl-kit-canonical`'s `greet` bridge. Vendored by `build.rs` like
+/// every other `lib-*` row (the const-only `handl-lib-hello` crate is
+/// retired — ADR-0160 P3).
 pub const GREET_HNL: &str = include_str!(concat!(env!("OUT_DIR"), "/lib-hello/src/index.hnl"));
 
-/// The `hello` module record — `{ greet: (<index.hnl>) }`, the shape
-/// [`HandlModule`] needs (a bare arrow is not a record). Formerly
-/// `handl_lib_hello::HELLO_HNL`.
-const HELLO_MODULE_HNL: &str = concat!(
-    "{ greet: (\n",
-    include_str!(concat!(env!("OUT_DIR"), "/lib-hello/src/index.hnl")),
-    "\n) }"
-);
+/// The `hello` module source — the `export`-form `index.hnl` itself,
+/// which evaluates to the `{ greet: <arrow> }` record [`HandlModule`]
+/// projects (same shape the hand-written `{ greet: (…) }` wrapper
+/// produced before P-015).
+const HELLO_MODULE_HNL: &str = include_str!(concat!(env!("OUT_DIR"), "/lib-hello/src/index.hnl"));
 
 /// Source of the transform sub-ops (`lib-transform`).
 pub use handl_lib_transform::{
@@ -741,11 +739,9 @@ pub static MODULES: &[ModuleSpec] = &[
         registry: None,
     },
     // ── hello (former plugin-lib-hello) — pure handl demo greeting ────
-    // `greet.hnl` is a bare arrow (`name ~> "Hello, " + name + "!"`), not
-    // a record of arrows. `HandlModule` evaluates `(source).func(args)`,
-    // which requires a record, so the bare arrow is wrapped into a
-    // single-field record `{ greet: (<greet.hnl>) }` (comment and
-    // declaration lines are stripped by the loader).
+    // `index.hnl` is a canonical `export greet: … := …` module (P-015);
+    // `HandlModule` evaluates it to the `{ greet: <arrow> }` record and
+    // projects `.greet` for calls.
     ModuleSpec {
         name: "hello",
         hnl: HELLO_MODULE_HNL,
@@ -2439,6 +2435,16 @@ pub struct PackagePlugin {
     resolver_fallback: Option<Arc<dyn ModuleResolver>>,
 }
 
+/// True when `src` carries legacy ADR-0077 declaration lines (`cap "…"`
+/// or `op "…" : Sig`) — the explicit capability/op surface that P-015
+/// `export` declarations replace. `handle`/`tag` decls are not surface:
+/// `handle` targets were never resolved and `tag` declares types, so
+/// they do not suppress export-derived capabilities.
+fn has_cap_or_op_decls(src: &str) -> bool {
+    !parse_cap_declarations(src).is_empty()
+        || !handl_plugin_lib_handl::parse_op_declarations(src).is_empty()
+}
+
 impl PackagePlugin {
     /// Create a plugin for `spec`, parsing `cap` declarations from the
     /// package `.hnl` interface.
@@ -2460,6 +2466,21 @@ impl PackagePlugin {
                             if !caps.contains(&id) {
                                 caps.push(id);
                             }
+                        }
+                    }
+                }
+                // P-015: a module whose `.hnl` source carries no legacy
+                // `cap`/`op` declaration lines provides its callable
+                // surface as `{module}.{func}` capabilities — the
+                // canonical `export` form *is* the spec, so the provided
+                // set derives from it instead of hand-written `cap`
+                // lines. Modules still bearing decl lines keep their
+                // explicit surface (decls win during the migration).
+                if !has_cap_or_op_decls(mspec.hnl) {
+                    for func in mspec.funcs {
+                        let id = CapabilityId::from(format!("{name}.{func}").as_str());
+                        if !caps.contains(&id) {
+                            caps.push(id);
                         }
                     }
                 }
