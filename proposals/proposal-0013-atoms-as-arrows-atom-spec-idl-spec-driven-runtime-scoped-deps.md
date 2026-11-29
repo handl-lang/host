@@ -4,7 +4,7 @@ title = "Atoms as arrows: atom-spec IDL + spec-driven runtime + scoped deps"
 status = "open"
 created = "2026-11-24"
 priority = "high"
-labels = ["ffi", "stdlib", "codegen", "typecheck", "architecture", "packages"]
+labels = ["architecture", "codegen", "ffi", "packages", "stdlib", "typecheck"]
 +++
 
 # P-013 — Atoms as arrows: atom-spec IDL + spec-driven runtime + scoped deps

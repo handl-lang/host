@@ -5,7 +5,7 @@ status = "open"
 created = "2026-11-25"
 owner = "devin"
 priority = "high"
-links = ["graded-arrows.md", "effects-as-modes.md", "syntax-decisions.md", "ADR-0119", "ADR-0120", "ADR-0153", "ADR-0203", "ADR-0207", "ADR-0208"]
+links = ["ADR-0119", "ADR-0120", "ADR-0153", "ADR-0203", "ADR-0207", "ADR-0208"]
 +++
 
 Migrate the graded-arrow surface (`A ~[G]~> B`) from the "grade" framing to the

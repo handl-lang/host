@@ -4,8 +4,7 @@ title = "Inductives as data — inductive specs as first-class values"
 status = "open"
 created = "2026-11-25"
 owner = "devin"
-priority = "medium"
-links = ["inductives-as-data.md", "0152-data-nominal-inductive-families.md", "0200-inductive-types.md", "graded-arrows.md", "pl-0002-mtt-modes-migration.md"]
+priority = "med"
 +++
 
 Make inductive type specifications first-class Handl values: the spec
