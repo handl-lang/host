@@ -87,7 +87,9 @@ pub mod model;
 pub mod op_registry;
 mod str_handl;
 pub mod transform;
-pub use atom_sig::{TYPE_SIG_REGISTRY_ID, parse_op_declarations, sig_to_type_value};
+pub use atom_sig::{
+    TYPE_SIG_REGISTRY_ID, parse_export_sig_declarations, parse_op_declarations, sig_to_type_value,
+};
 pub use char_module::{CHAR_OPS, CharModule};
 pub use dep_atoms::dep_atom_modules;
 pub use model::{HandlModel, HandlModelAdapter, HandlModelEngine, term_to_value};
@@ -3285,7 +3287,15 @@ impl HandlModule {
         let source = analysis.prepared;
         // P-013 T-148: `op "name" : Sig` decls live in the *raw* source —
         // `prepared` has them stripped — so scan before they are gone.
-        let op_decls = atom_sig::parse_op_declarations(hnl_source);
+        // P-015: canonical `export name: Sig` decls carry the same sig
+        // data — key them both bare and `{module}.{name}` qualified so
+        // `with_ops`' exact-match lookup finds them whichever spelling
+        // the op name uses.
+        let mut op_decls = atom_sig::parse_op_declarations(hnl_source);
+        for (export, sig) in atom_sig::parse_export_sig_declarations(hnl_source) {
+            op_decls.push((export.clone(), sig.clone()));
+            op_decls.push((format!("{name}.{export}"), sig));
+        }
         let module_id = allocate_module_id();
         let eval_name = "tree-walk";
 
@@ -3336,7 +3346,15 @@ impl HandlModule {
     pub fn new_raw(name: impl Into<String>, hnl_source: &str, func_names: &[&str]) -> Self {
         let name = name.into();
         let source = hnl_source.to_string();
-        let op_decls = atom_sig::parse_op_declarations(hnl_source);
+        // P-015: canonical `export name: Sig` decls carry the same sig
+        // data — key them both bare and `{module}.{name}` qualified so
+        // `with_ops`' exact-match lookup finds them whichever spelling
+        // the op name uses.
+        let mut op_decls = atom_sig::parse_op_declarations(hnl_source);
+        for (export, sig) in atom_sig::parse_export_sig_declarations(hnl_source) {
+            op_decls.push((export.clone(), sig.clone()));
+            op_decls.push((format!("{name}.{export}"), sig));
+        }
         let module_id = allocate_module_id();
         let eval_name = "tree-walk";
 

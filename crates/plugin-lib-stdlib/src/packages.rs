@@ -2170,7 +2170,7 @@ fn spec_arrow_record(spec: &ModuleSpec) -> serde_json::Value {
     // give each op wrapper arrow a `sig` (the `{fn, sig}` foreign-arrow
     // shape) — parsed once per record build; unparseable/absent decls
     // leave `sig: None`.
-    let op_sigs: std::collections::HashMap<String, handl_value::TaggedValue> =
+    let mut op_sigs: std::collections::HashMap<String, handl_value::TaggedValue> =
         handl_plugin_lib_handl::parse_op_declarations(spec.hnl)
             .into_iter()
             .filter_map(|(name, text)| {
@@ -2178,6 +2178,20 @@ fn spec_arrow_record(spec: &ModuleSpec) -> serde_json::Value {
                     .map(|v| (name, handl_value::TaggedValue::from(v)))
             })
             .collect();
+    // P-015: canonical `export name: Sig` decls carry the same sig data —
+    // key them bare and `{module}.{name}` qualified so the lookups below
+    // (op name, local segment, either qualified form) all resolve.
+    for (export, text) in handl_plugin_lib_handl::parse_export_sig_declarations(spec.hnl) {
+        if let Some(v) = handl_plugin_lib_handl::sig_to_type_value(&text) {
+            let tagged = handl_value::TaggedValue::from(v);
+            op_sigs
+                .entry(export.clone())
+                .or_insert_with(|| tagged.clone());
+            op_sigs
+                .entry(format!("{}.{}", spec.name, export))
+                .or_insert(tagged);
+        }
+    }
     let mut obj = serde_json::Map::new();
     for &fname in spec.funcs {
         obj.insert(

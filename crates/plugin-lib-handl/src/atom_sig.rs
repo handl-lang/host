@@ -99,6 +99,65 @@ pub fn parse_op_declarations(src: &str) -> Vec<(String, String)> {
     ops
 }
 
+/// Parse canonical `export` signature declarations from a `.hnl` source,
+/// returning `(export_name, signature_text)` pairs in source order (P-015).
+///
+/// The canonical contract form `export name: Sig` (optionally followed by
+/// `:= impl` on the same line) carries the same signature data the legacy
+/// `op "mod.name" : Sig` decl did — this is the reader that keeps T-148
+/// sig attachment working once a module migrates. Only single-line decls
+/// are recognized: the sig runs from the `:` after the export name to the
+/// `:=` impl separator or end of line, whichever comes first. `export
+/// name := impl` (no `: Sig`) and `export name` re-export lines yield no
+/// pair. Comment lines are skipped; the scan is line-based like
+/// [`parse_op_declarations`], so a sig split across lines is not seen.
+pub fn parse_export_sig_declarations(src: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("--") {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("export") else {
+            continue;
+        };
+        // Whole-word `export` prefix.
+        if !(rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t')) {
+            continue;
+        }
+        let rest = rest.trim_start();
+        // Export name — bare identifier (quoted export names are not a
+        // decl form this reader needs).
+        let name_len = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        if name_len == 0 {
+            continue;
+        }
+        let (name, after_name) = rest.split_at(name_len);
+        // The char right after the name decides the decl shape: `:=` is
+        // an impl export with no sig; `:` opens a signature.
+        let Some(colon) = after_name.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        // `export name := …` — `:` immediately followed by `=` is the
+        // impl separator, not a signature colon.
+        if colon.trim_start().starts_with('=') {
+            continue;
+        }
+        // Sig text runs to the `:=` impl separator or end of line.
+        let sig = match colon.find(":=") {
+            Some(i) => &colon[..i],
+            None => colon,
+        };
+        let sig = sig.trim();
+        if !sig.is_empty() {
+            out.push((name.to_string(), sig.to_string()));
+        }
+    }
+    out
+}
+
 /// Extract a quoted string from the start of `s`, returning the content
 /// and the remainder. Supports `"..."` and `'...'`.
 fn extract_quoted(s: &str) -> Option<(String, &str)> {
@@ -372,6 +431,19 @@ mod tests {
             vec![
                 ("math.abs".to_string(), "Float ~> Float".to_string()),
                 ("math.e".to_string(), "Unit ~> Float".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_export_sig_declarations() {
+        let src = "-- comment\nexport greet: String ~> String := name ~> name\nexport bare := 1\nexport reexport\nexport get: (Value * Value) ~> Value\nexporter := not-an-export\n";
+        let sigs = parse_export_sig_declarations(src);
+        assert_eq!(
+            sigs,
+            vec![
+                ("greet".to_string(), "String ~> String".to_string()),
+                ("get".to_string(), "(Value * Value) ~> Value".to_string()),
             ]
         );
     }
