@@ -259,6 +259,19 @@ pub struct EnumConst {
 pub trait DocSource {
     /// The doc for `key`, or `None` when the source has none.
     fn lookup(&self, key: &str) -> Option<String>;
+
+    /// Warm the source for a batch of `keys` ahead of the `lookup`
+    /// calls that will follow. Sources whose lookups block on the
+    /// network should override this to fetch concurrently; results
+    /// must land wherever `lookup` reads them (an in-memory cache, the
+    /// disk cache, …) so subsequent `lookup`s are cheap. The default
+    /// implementation is a sequential `lookup` per key — same cost as
+    /// not calling it, so callers may always invoke it unconditionally.
+    fn prefetch(&self, keys: &[&str]) {
+        for key in keys {
+            let _ = self.lookup(key);
+        }
+    }
 }
 
 /// Resolve a single `doc` slot from the three doc layers: hand-written
