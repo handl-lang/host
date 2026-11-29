@@ -3717,6 +3717,74 @@ do {
     { idx: idx, state: set(s2, "ast", [...ast1, node]) }
   }
 
+  --- `qualified_pattern_name_` — the head name a match-arm pattern
+  --- denotes: `{name, leaf}` where `name` is the `var` leaf's own name
+  --- or the dotted `F.c` path a `field-access` chain spells
+  --- (`Maybe.just`, `j.Json.JStr`), and `leaf` is its last `.`-segment
+  --- (the bare ctor name spec/coverage tables key on). `name == ""`
+  --- for any other shape — "not a named ctor head". Mirrors NBE's
+  --- `qualified_head_name`.
+  qualified_pattern_name_ := [funcs, s, node]~> do {
+    k := node_kind(node)
+    if k == "var" {
+      p := node_payload(node)
+      vn := if type_of(p) == "str" { p } else { get_or(p, "name", "") }
+      { name: vn, leaf: vn }
+    } else {
+      if k == "field-access" || k == "field_access" {
+        do {
+          kids := node_children(node)
+          trole := child_role_index(s, k, "target")
+          frole := child_role_index(s, k, "field")
+          tidx := if trole != null && trole < len(kids) {
+            at(kids, trole)
+          } else {
+            if len(kids) >= 1 { first_value(kids) } else { null }
+          }
+          leaf := do {
+            pf := get_or(node_payload(node), "field", null)
+            if type_of(pf) == "str" && pf != "" {
+              pf
+            } else {
+              fidx := if frole != null && frole < len(kids) {
+                at(kids, frole)
+              } else {
+                if len(kids) >= 2 { at(kids, 1) } else { null }
+              }
+              if fidx == null {
+                ""
+              } else {
+                do {
+                  fn := ast_node(s.ast, fidx)
+                  fp := node_payload(fn)
+                  if node_kind(fn) == "var" {
+                    if type_of(fp) == "str" { fp } else { get_or(fp, "name", "") }
+                  } else {
+                    ""
+                  }
+                }
+              }
+            }
+          }
+          if tidx == null || leaf == "" {
+            { name: "", leaf: "" }
+          } else {
+            do {
+              tp := funcs.qualified_pattern_name_(funcs, s, ast_node(s.ast, tidx))
+              if tp.name == "" {
+                { name: "", leaf: "" }
+              } else {
+                { name: tp.name + "." + leaf, leaf: leaf }
+              }
+            }
+          }
+        }
+      } else {
+        { name: "", leaf: "" }
+      }
+    }
+  }
+
   --- `spec_family_of_` — the `inductive.spec` family a type value
   --- belongs to: `type.family_app`/`type.family` carry `name`; anything
   --- else has no spec.
@@ -8968,6 +9036,42 @@ do {
               { state: { stack: rest_stack, bindings: new_bindings, ctor_result: new_ctor_result, state: inst["state"] } }
             }
           } else {
+          if pat_kind == "field-access" || pat_kind == "field_access" {
+            --- Qualified nullary ctor pattern — `Maybe.nothing:` is a
+            --- `field-access` node, the `F.c` spelling of the bare
+            --- `Nothing:` var form. When the dotted (or bare-leaf)
+            --- name resolves to a `type.ctor_sig` it instantiates for
+            --- index refinement exactly like the `var` arm; it binds
+            --- nothing either way (a `Rec.field` value pattern is not
+            --- a binder). NBE `match_pattern_head` parity.
+            do {
+              head := funcs.qualified_pattern_name_(funcs, st["state"], pat_node)
+              ctor_res := if head.name == "" {
+                { sig: null, state: st["state"] }
+              } else {
+                r0 := funcs.pattern_ctor_sig_(funcs, st["state"], expected, head.name)
+                if r0.sig != null {
+                  r0
+                } else {
+                  if head.leaf == head.name {
+                    r0
+                  } else {
+                    funcs.pattern_ctor_sig_(funcs, r0["state"], expected, head.leaf)
+                  }
+                }
+              }
+              sig0 := ctor_res.sig
+              st_sig := ctor_res["state"]
+              is_ctor := type_tag(sig0) == "type.ctor_sig"
+              inst := if is_ctor && is_top {
+                funcs.instantiate_ctor_(funcs, st_sig, sig0)
+              } else {
+                { val: null, state: st_sig }
+              }
+              new_ctor_result := if inst.val == null { st.ctor_result } else { peel_ctor_result_(peel_ctor_result_, inst.val) }
+              { state: { stack: rest_stack, bindings: st.bindings, ctor_result: new_ctor_result, state: inst["state"] } }
+            }
+          } else {
           if pat_kind == "paren" {
             do {
               p_children := node_children(pat_node)
@@ -8998,13 +9102,28 @@ do {
                 do {
                   pat_children := node_children(pat_node)
                   callee_node := ast_node(s.ast, at(pat_children, callee_role))
-                  callee_payload := node_payload(callee_node)
-                  cname := if node_kind(callee_node) == "var" {
-                    if type_of(callee_payload) == "str" { callee_payload } else { get_or(callee_payload, "name", "") }
+                  --- Bare `C(…)` and qualified `F.c(…)` callees both
+                  --- name a ctor head — `qualified_pattern_name_`
+                  --- spells the dotted path and its leaf. A qualified
+                  --- name that resolves to no `type.ctor_sig` falls
+                  --- back to the bare-leaf lookup, then to "not a
+                  --- ctor" (NBE `match_pattern_head` parity).
+                  head := funcs.qualified_pattern_name_(funcs, st["state"], callee_node)
+                  cname := head.name
+                  ctor_res := if cname == "" {
+                    { sig: null, state: st["state"] }
                   } else {
-                    ""
+                    r0 := funcs.pattern_ctor_sig_(funcs, st["state"], expected, cname)
+                    if r0.sig != null {
+                      r0
+                    } else {
+                      if head.leaf == cname {
+                        r0
+                      } else {
+                        funcs.pattern_ctor_sig_(funcs, r0["state"], expected, head.leaf)
+                      }
+                    }
                   }
-                  ctor_res := if cname == "" { { sig: null, state: st["state"] } } else { funcs.pattern_ctor_sig_(funcs, st["state"], expected, cname) }
                   sig := ctor_res.sig
                   st_sig := ctor_res["state"]
                   if type_tag(sig) != "type.ctor_sig" {
@@ -9099,6 +9218,7 @@ do {
                 }
               }
             }
+          }
           }
           }
           }
@@ -9768,6 +9888,14 @@ do {
                   }
                 }
               }
+              --- `() ~> body` — the empty params list is the *unit*
+              --- domain (`Unit -> body`), matching the NBE
+              --- `synth_function` reading: `f()` peels `type.unit`
+              --- (`nullary_domain`). Zero params would otherwise
+              --- collapse to the bare body type.
+              fn_type := if is_empty(params_info.params) {
+                funcs.make_type("type.function", set(set({}, "param", funcs.make_type("type.unit", {})), "body", fn_type))
+              } else { fn_type }
               { val: fn_type, state: body_result["state"] }
             }
           }
@@ -9922,7 +10050,16 @@ do {
               fname := get_or(container, "name", "")
               field_str := if type_of(field_value) == "str" { field_value } else { "" }
               bound := tc_lookup(container_result["state"], fname + "." + field_str)
-              { val: bound, state: container_result["state"] }
+              --- A `type.ctor_sig` binding (`F.c`, the qualified ctor
+              --- spelling) re-elaborates on read — the same convention
+              --- the `lookup` rule applies to bare ctor names — so
+              --- `Maybe.just` types as the ctor arrow, not the raw
+              --- spec (NBE `record_field_type` parity).
+              if bound != null && type_tag(bound) == "type.ctor_sig" {
+                funcs.instantiate_ctor_(funcs, container_result["state"], bound)
+              } else {
+                { val: bound, state: container_result["state"] }
+              }
             }
           } else {
             if type_tag(container) == "inductive.spec" {
@@ -10685,11 +10822,61 @@ do {
               }
             }
           }
+          --- `f()` — zero-argument application (the NBE
+          --- `synth_call_no_args`/`nullary_domain` rule): peel exactly
+          --- one domain iff it is `Unit` (`type.unit`) or the dynamic
+          --- top (`type.unknown`); `()` at eval passes zero args, so
+          --- `() ~>` arrows and `Unit -> T` host signatures both peel.
+          --- A non-unit domain is a missing argument.
+          peel_res := if args_idx >= len(children) {
+            do {
+              zcur := call_state["current"]
+              zstate := call_state["state"]
+              --- Constructor telescope: instantiate, then re-dispatch
+              --- (the NBE `type.ctor_sig` arm of `synth_call_no_args`).
+              zinst := if type_tag(zcur) == "type.ctor_sig" {
+                funcs.instantiate_ctor_(funcs, zstate, zcur)
+              } else {
+                { val: zcur, state: zstate }
+              }
+              zcur2 := zinst.val
+              ztag2 := type_tag(zcur2)
+              zparam := if ztag2 == "type.function" {
+                get_or(zcur2, "param", null)
+              } else {
+                if ztag2 == "type.pi" || ztag2 == "type.forall" {
+                  get_or(zcur2, "param", get_or(zcur2, "kind", null))
+                } else { null }
+              }
+              zptag := if zparam == null { "" } else { type_tag(zparam) }
+              if zparam == null {
+                { current: zcur2, state: zinst["state"] }
+              } else {
+                if zptag == "type.unit" || zptag == "type.unknown" {
+                  if ztag2 == "type.pi" || ztag2 == "type.forall" {
+                    --- Dependent codomain applied at the unit term —
+                    --- `()` carries no index information (`null` is
+                    --- the canonical "no argument" term).
+                    do {
+                      applied := funcs.apply_dep_closure_(funcs, zcur2, zparam, null, zinst["state"])
+                      { current: applied.val, state: applied["state"] }
+                    }
+                  } else {
+                    { current: get_or(zcur2, "body", null), state: zinst["state"] }
+                  }
+                } else {
+                  { current: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(zinst["state"], "error", "call: missing argument — callee domain is " + (if zptag == "" { "meta" } else { zptag })) }
+                }
+              }
+            }
+          } else {
+            call_state
+          }
           --- End-of-call retry of deferred evidence obligations —
           --- determined goals resolve now that the explicit args have
           --- solved their index metas (the NBE
           --- `retry_pending_instances(final_=false)`).
-          call_state2 := { current: call_state["current"], state: retry_pending_instances_(funcs, call_state["state"], false) }
+          call_state2 := { current: peel_res["current"], state: retry_pending_instances_(funcs, peel_res["state"], false) }
           final_state := call_state2["state"]
           final_typ := call_state2["current"]
           zonked := zonk(zonk, final_typ, final_state.metas)
@@ -10769,7 +10956,14 @@ do {
                       { val: meta_value(fresh.id), state: fresh["state"] }
                     }
                   } else {
-                    { val: bound, state: target_result["state"] }
+                    --- `F.c` ctor bindings re-elaborate on read (the
+                    --- `lookup` rule's `type.ctor_sig` convention) —
+                    --- NBE `record_field_type` parity.
+                    if type_tag(bound) == "type.ctor_sig" {
+                      funcs.instantiate_ctor_(funcs, target_result["state"], bound)
+                    } else {
+                      { val: bound, state: target_result["state"] }
+                    }
                   }
                 }
               } else {
@@ -11191,7 +11385,13 @@ do {
             cname := get_or(spec, "name", "")
             sig := set(set(set(set(set(set({}, "__tag__", "type.ctor_sig"), "ctor", true), "family", name), "params", params), "args", get_or(spec, "args", [])), "result", get_or(spec, "result", null))
             sig_bare := set(sig, "bare", get_or(spec, "bare", false))
-            { state: { state: if cname == "" { st["state"] } else { tc_extend(st["state"], cname, sig_bare) }, remaining: drop(st.remaining, 1) } }
+            --- `Family.ctor` — the qualified spelling (`Maybe.just`)
+            --- binds the same `type.ctor_sig` under `"<F>.<c>"`,
+            --- mirroring `F.rec`/`F.spec` and NBE's `synth_data`
+            --- (bare binding stays for the not-yet-migrated fleet).
+            st1 := if cname == "" { st["state"] } else { tc_extend(st["state"], cname, sig_bare) }
+            st2 := if cname == "" || name == "" { st1 } else { tc_extend(st1, name + "." + cname, sig_bare) }
+            { state: { state: st2, remaining: drop(st.remaining, 1) } }
           }
         }
       }
@@ -12402,6 +12602,7 @@ do {
     inductive_spec_: inductive_spec_,
     materialize_owned_: materialize_owned_,
     spec_declares_ctor_: spec_declares_ctor_,
+    qualified_pattern_name_: qualified_pattern_name_,
     spec_ctor_sig_: spec_ctor_sig_,
     pattern_ctor_sig_: pattern_ctor_sig_,
     owned_children_: owned_children_,
