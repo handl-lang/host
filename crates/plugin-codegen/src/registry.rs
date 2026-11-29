@@ -458,8 +458,9 @@ impl CodegenRegistry {
         let store = FsStore::new(req.output);
         let engine = Engine::new(&store);
         let prior = read_prior_manifest(&store, name);
+        let scope = spec_scope(req);
         engine
-            .plan(&changes, prior.as_ref())
+            .plan_scoped(&changes, prior.as_ref(), scope.as_deref())
             .map_err(|e| CodegenTargetError::Failed(e.to_string()))
     }
 
@@ -665,6 +666,12 @@ impl CodegenRegistry {
 
         let mut meta = RunMeta::new(name, env!("CARGO_PKG_VERSION"));
         meta.new_run_id();
+        // Ownership scope: artifacts this run writes are stamped with
+        // the spec's identity, and prior-manifest entries scoped to a
+        // *different* spec are foreign — never deleted, carried into
+        // the new manifest. This is what lets `hnl codegen c` run once
+        // per header into the same output dir (lib-libc's gate loop).
+        meta.spec = spec_scope(req);
         // Record the spec's content hash as run provenance (the spec
         // is the lift input; fetched specs are already local files).
         if let Ok(bytes) = std::fs::read(req.spec) {
@@ -697,6 +704,27 @@ impl CodegenRegistry {
                 .join("; ")
         )))
     }
+}
+
+/// The manifest ownership scope for `req` — a stable identity for
+/// the spec input (canonicalized path when resolvable) plus the
+/// `--target` selector, since the target triple is part of emitted
+/// artifact names (the `<lib>-<backend>-<triple>` adapter dir).
+/// Several specs — or several triples of one spec — can then share
+/// one output dir under one target name without reconciling each
+/// other's artifacts away. `None` for the empty spec placeholder
+/// destroy/revert pass (they never reach apply/plan anyway).
+fn spec_scope(req: &CodegenRequest<'_>) -> Option<String> {
+    if req.spec.as_os_str().is_empty() {
+        return None;
+    }
+    let path = std::fs::canonicalize(req.spec).unwrap_or_else(|_| req.spec.to_path_buf());
+    let mut scope = path.to_string_lossy().into_owned();
+    if let Some(t) = req.target {
+        scope.push('\u{1f}');
+        scope.push_str(t);
+    }
+    Some(scope)
 }
 
 /// Read the prior manifest for `target` from the store, if present and
@@ -939,6 +967,74 @@ mod tests {
         std::fs::write(&spec, "").unwrap();
         let req = request(&spec, dir.path(), &lang);
         assert!(reg.run("spec", &req).is_ok());
+    }
+
+    /// Emitter that names its artifact after the spec file stem —
+    /// models `codegen c` emitting `<header-stem>.hnl` per header.
+    struct SpecNamedEmitter;
+    impl Emitter<SdkgenModule> for SpecNamedEmitter {
+        fn materialize(
+            &self,
+            _module: &SdkgenModule,
+            req: &EmitContext,
+        ) -> Result<Vec<Change>, CodegenError> {
+            let stem = req
+                .spec_path
+                .as_deref()
+                .and_then(|p| p.file_stem())
+                .and_then(|s| s.to_str())
+                .unwrap_or("mod")
+                .to_string();
+            Ok(vec![Change::text(
+                format!("{stem}.hnl"),
+                format!("// {stem}"),
+            )])
+        }
+    }
+
+    /// The lib-libc shape: one target (`c`-like), one output dir, one
+    /// invocation per spec. Each run's manifest entries are scoped to
+    /// its spec, so runs accumulate instead of deleting each other's
+    /// artifacts — and same-spec staleness still reconciles.
+    #[test]
+    fn scoped_specs_accumulate_in_one_output_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let spec_a = dir.path().join("a.h");
+        let spec_b = dir.path().join("b.h");
+        std::fs::write(&spec_a, "int a;").unwrap();
+        std::fs::write(&spec_b, "int b;").unwrap();
+        let lang = lang();
+        let mut reg = registry(&lang);
+        reg.register_emitter(CodegenEmitterDef {
+            name: "spec-named",
+            make: |_| Ok(erase_emitter(SpecNamedEmitter)),
+        });
+        reg.register_target(CodegenTarget {
+            name: "multi",
+            source: "b",
+            emitter: "spec-named",
+            source_filters: false,
+            docs: None,
+            spec_input: None,
+        });
+
+        assert!(reg.run("multi", &request(&spec_a, &out, &lang)).is_ok());
+        assert!(reg.run("multi", &request(&spec_b, &out, &lang)).is_ok());
+        // Both specs' artifacts survive the second run.
+        assert!(out.join("a.hnl").exists());
+        assert!(out.join("b.hnl").exists());
+
+        // The manifest owns both, scoped per spec.
+        let mbytes = std::fs::read(out.join(".handl/codegen/manifest/multi.json")).unwrap();
+        let manifest: Manifest = serde_json::from_slice(&mbytes).unwrap();
+        assert_eq!(manifest.artifacts.len(), 2);
+        assert!(manifest.artifacts.iter().all(|e| e.spec.is_some()));
+
+        // Re-running spec A still converges (unchanged, no deletes).
+        assert!(reg.run("multi", &request(&spec_a, &out, &lang)).is_ok());
+        assert!(out.join("a.hnl").exists());
+        assert!(out.join("b.hnl").exists());
     }
 
     #[test]
