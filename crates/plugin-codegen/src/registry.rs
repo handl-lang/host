@@ -27,6 +27,15 @@
 //! [`FsStore`] rooted at `req.output` converges the store — manifest +
 //! journal under `.handl/codegen/`, drift-checked and reversible.
 //!
+//! Manifest entries are **spec-scoped**: each run stamps its spec
+//! identity (`spec_scope` — canonicalized spec path + `--target`) on
+//! the artifacts it writes, and prior-manifest entries scoped to a
+//! different spec are foreign — never deleted, carried into the new
+//! manifest. Several specs (or triples) can therefore share one
+//! output dir under one target name: `hnl codegen c` once per header
+//! into the same `--output` accumulates instead of wiping the
+//! previous run's output.
+//!
 //! Sources and emitters are stored **type-erased** ([`AnySource`] /
 //! [`AnyEmitter`]) so one registry serves every IR family
 //! ([`SdkgenModule`], [`SpecModule`], …). Pairing is compile-time via
