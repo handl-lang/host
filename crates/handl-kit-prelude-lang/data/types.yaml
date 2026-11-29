@@ -2725,13 +2725,18 @@
     lit: type.rewrite
 
 # `product` — categorical product `***` (ADR-0074 follow-up #3).
-# Arrow kind signature: f: A ~> B, g: C ~> D ⟹ f *** g : (A, C) ~> (B, D).
-# Synth child 0 (f) and child 1 (g), extract each function's param/body
-# (no unification — the two arrows take independent inputs), then construct
-# `type.function{param: type.array{elements: [A, C]},
-#                 body:  type.array{elements: [B, D]}}`.
-# The pairs `(A, C)` / `(B, D)` are positional `type.array` values with an
-# `elements` field (matching v0.1's `[a, b]` tuple syntax).
+# At the value level `f *** g` *pairs* the two operand values into a
+# `Pair` (the `product` native op — see `eval.product`), whatever their
+# types: `10 *** 7` has type `(Number, Number)`. Synth child 0 and
+# child 1, then construct the positional tuple type
+# `type.array{elements: [T0, T1]}` — the `elements` convention shared
+# with `paren` tuples and destructured `(a, b) ~>` params, projected
+# by `record_field_type`'s numeric/`first`/`second` arms.
+#
+# The earlier arrow-kind reading (`f : A ~> B, g : C ~> D ⟹
+# f *** g : (A, C) ~> (B, D)`) typed a categorical product of *arrows*
+# the evaluator never implemented — `f *** g` on arrow values pairs
+# the two arrow values, so the tuple typing is the honest one.
 - id: type.product
   node_kind: product
   synth: !Seq
@@ -2745,7 +2750,7 @@
         name: bind
         args: []
         source: Judgment
-        lit: ftype
+        lit: t0
       snd: !Seq
         fst: !Op
           name: synth_child
@@ -2757,138 +2762,87 @@
             name: bind
             args: []
             source: Judgment
-            lit: gtype
-          snd: !Seq
-            fst: !Op
-              name: type_field
-              args:
-                - !Op
-                  name: result
-                  args: []
-                  source: Judgment
-                  lit: ftype
-              source: Judgment
-              lit: param
-            snd: !Seq
-              fst: !Op
-                name: bind
-                args: []
-                source: Judgment
-                lit: A
-              snd: !Seq
-                fst: !Op
-                  name: type_field
-                  args:
-                    - !Op
-                      name: result
-                      args: []
-                      source: Judgment
-                      lit: ftype
-                  source: Judgment
-                  lit: body
-                snd: !Seq
-                  fst: !Op
-                    name: bind
-                    args: []
-                    source: Judgment
-                    lit: B
-                  snd: !Seq
-                    fst: !Op
-                      name: type_field
-                      args:
-                        - !Op
-                          name: result
-                          args: []
-                          source: Judgment
-                          lit: gtype
-                      source: Judgment
-                      lit: param
-                    snd: !Seq
-                      fst: !Op
-                        name: bind
+            lit: t1
+          snd: !Op
+            name: construct
+            args:
+              - !Op
+                name: field
+                args:
+                  - !Op
+                    name: make_array
+                    args:
+                      - !Op
+                        name: result
                         args: []
                         source: Judgment
-                        lit: C
-                      snd: !Seq
-                        fst: !Op
-                          name: type_field
-                          args:
-                            - !Op
-                              name: result
-                              args: []
-                              source: Judgment
-                              lit: gtype
-                          source: Judgment
-                          lit: body
-                        snd: !Seq
-                          fst: !Op
-                            name: bind
-                            args: []
-                            source: Judgment
-                            lit: D
-                          snd: !Op
-                            name: construct
-                            args:
-                              - !Op
-                                name: field
-                                args:
-                                  - !Op
-                                    name: construct
-                                    args:
-                                      - !Op
-                                        name: field
-                                        args:
-                                          - !Op
-                                            name: make_array
-                                            args:
-                                              - !Op
-                                                name: result
-                                                args: []
-                                                source: Judgment
-                                                lit: A
-                                              - !Op
-                                                name: result
-                                                args: []
-                                                source: Judgment
-                                                lit: C
-                                            source: Judgment
-                                        source: Judgment
-                                        lit: elements
-                                    source: Judgment
-                                    lit: type.array
-                                source: Judgment
-                                lit: param
-                              - !Op
-                                name: field
-                                args:
-                                  - !Op
-                                    name: construct
-                                    args:
-                                      - !Op
-                                        name: field
-                                        args:
-                                          - !Op
-                                            name: make_array
-                                            args:
-                                              - !Op
-                                                name: result
-                                                args: []
-                                                source: Judgment
-                                                lit: B
-                                              - !Op
-                                                name: result
-                                                args: []
-                                                source: Judgment
-                                                lit: D
-                                            source: Judgment
-                                        source: Judgment
-                                        lit: elements
-                                    source: Judgment
-                                    lit: type.array
-                                source: Judgment
-                                lit: body
-                            source: Judgment
-                            lit: type.function
+                        lit: t0
+                      - !Op
+                        name: result
+                        args: []
+                        source: Judgment
+                        lit: t1
+                    source: Judgment
+                source: Judgment
+                lit: elements
+            source: Judgment
+            lit: type.array
+
+# `fanout` — `a &&& b` eager fan-out (ADR-0074). The evaluator collects
+# both operand values into a two-element array (`fn.fanout_fn` →
+# `[a, b]`), so the type is the same positional tuple
+# `type.array{elements: [T0, T1]}` `product` produces.
+- id: type.fanout
+  node_kind: fanout
+  synth: !Seq
+    fst: !Op
+      name: synth_child
+      args: []
+      source: Judgment
+      lit: 0
+    snd: !Seq
+      fst: !Op
+        name: bind
+        args: []
+        source: Judgment
+        lit: t0
+      snd: !Seq
+        fst: !Op
+          name: synth_child
+          args: []
+          source: Judgment
+          lit: 1
+        snd: !Seq
+          fst: !Op
+            name: bind
+            args: []
+            source: Judgment
+            lit: t1
+          snd: !Op
+            name: construct
+            args:
+              - !Op
+                name: field
+                args:
+                  - !Op
+                    name: make_array
+                    args:
+                      - !Op
+                        name: result
+                        args: []
+                        source: Judgment
+                        lit: t0
+                      - !Op
+                        name: result
+                        args: []
+                        source: Judgment
+                        lit: t1
+                    source: Judgment
+                source: Judgment
+                lit: elements
+            source: Judgment
+            lit: type.array
+
 
 # Arrow-calculus combinators (surface syntax follow-up). Precise kind
 # signatures are future work — these are `type.unknown` placeholders.

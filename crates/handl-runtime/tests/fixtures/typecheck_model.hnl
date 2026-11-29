@@ -4208,6 +4208,22 @@ do {
       --- Underdetermined operand — no boundary evidence either way.
       { val: funcs.make_type("type.unknown", {}), state: s }
     } else {
+    if !f_arrow && gt == "type.function" && (ft == "type.number" || ft == "type.string" || ft == "type.bool" || ft == "type.null" || ft == "type.array" || ft == "type.record" || ft == "type.unit") {
+      --- `v >>> f` where `v` is a plain value (not an arrow): the eval
+      --- `flow` feeds the value through the arrow — *application*, so
+      --- the result is `f`'s codomain after unifying `v`'s type with
+      --- `f`'s domain (NBE `flow_of` parity).
+      do {
+        g_dom := get_or(g, "param", get_or(g, "kind", null))
+        b := funcs.unify_dependent_(funcs, f, g_dom, s)
+        if b.ok {
+          g_cod_res := funcs.flow_cod_(funcs, g, b["state"])
+          { val: g_cod_res.val, state: g_cod_res["state"] }
+        } else {
+          { val: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(b["state"], "error", "flow: application argument mismatch") }
+        }
+      }
+    } else {
     if !f_arrow || !g_arrow {
       { val: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(s, "warning", "flow: operand is not an arrow") }
     } else {
@@ -4232,6 +4248,7 @@ do {
           { val: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(boundary["state"], "error", "flow: composition boundary mismatch (tgt of left does not match src of right)") }
         }
       }
+    }
     }
     }
   }
@@ -10009,7 +10026,24 @@ do {
       container_result := funcs.eval_scheme_(funcs, s, node_idx, first_value(args), incoming)
       container := container_result.val
       if type_tag(container) == "type.array" {
-        { val: get_or(container, "element", null), state: container_result["state"] }
+        do {
+          --- Tuple/product convention (`type.array{elements: […]}` —
+          --- the `***`/`&&&`/`paren`/destructured-param shape): a
+          --- numeric or `first`/`second` projection selects
+          --- `elements[i]` (NBE `record_field_type` parity).
+          els := get_or(container, "elements", null)
+          pos := if type_of(field_value) == "num" {
+            field_value
+          } else {
+            if field_value == "first" { 0 } else { if field_value == "second" { 1 } else { null } }
+          }
+          fv := if type_of(els) == "arr" && pos != null {
+            at(els, pos)
+          } else {
+            get_or(container, "element", null)
+          }
+          { val: fv, state: container_result["state"] }
+        }
       } else {
         if type_tag(container) == "type.family_app" {
           --- `ev.<field>` through the type-rule path: project the
@@ -10070,9 +10104,22 @@ do {
               { val: get_or(container, field_value, null), state: container_result["state"] }
             } else {
               do {
-                field_name := field_value
-                fields := get_or(container, "fields", {})
-                { val: get_or(fields, field_name, null), state: container_result["state"] }
+                --- Domain-encoded receivers (`__former__`/`__sym__`/
+                --- `__neutral__`/`__type__` quote spellings, bare `sym`
+                --- values) are statically opaque type formers — project
+                --- to `type.unknown` instead of reading a `fields`
+                --- object that cannot exist (NBE `record_field_type`
+                --- parity).
+                domain_encoded := type_of(container) == "sym" || (type_of(container) == "obj" && (tget(container, "__former__") != null || tget(container, "__sym__") != null || tget(container, "__neutral__") != null || tget(container, "__type__") != null))
+                if domain_encoded {
+                  { val: funcs.make_type("type.unknown", {}), state: container_result["state"] }
+                } else {
+                  do {
+                    field_name := field_value
+                    fields := get_or(container, "fields", {})
+                    { val: get_or(fields, field_name, null), state: container_result["state"] }
+                  }
+                }
               }
             }
           }
@@ -10802,6 +10849,57 @@ do {
                   } else {
                     do {
                       arg_idx := at(children, st.idx)
+                      --- `f(p)` — a *single* (last) argument whose type
+                      --- is a positional tuple (`type.array{elements}` —
+                      --- `***`/`&&&` products, `(a, b) ~>` domains):
+                      --- the evaluator spreads pair/array operands
+                      --- across the arrow's domains, and multi-param
+                      --- `~>` arrows are nested unary `type.function`s
+                      --- here, so distribute the elements over the
+                      --- domain chain instead of checking the tuple
+                      --- against the first domain (NBE
+                      --- `synth_call_judgment` parity).
+                      tuple_dist := if cur_tag == "type.function" && st.idx == len(children) - 1 && type_tag(body) == "type.function" {
+                        do {
+                          arg_syn := funcs.synth_node_(funcs, st["state"], arg_idx)
+                          arg_elems := if type_tag(arg_syn.typ) == "type.array" { get_or(arg_syn.typ, "elements", null) } else { null }
+                          if type_of(arg_elems) == "arr" && len(arg_elems) > 0 {
+                            { apply: true, state: arg_syn["state"], elems: arg_elems }
+                          } else {
+                            { apply: false, state: arg_syn["state"], elems: [] }
+                          }
+                        }
+                      } else {
+                        { apply: false, state: st["state"], elems: [] }
+                      }
+                      if tuple_dist.apply {
+                        dist := while { cur: st["current"], elems: tuple_dist.elems, state: tuple_dist["state"], i: 0 } {
+                          [d]~> if type_tag(d.cur) != "type.function" {
+                            { out: { current: d.cur, state: d["state"], extra: len(d.elems) - d.i } }
+                          } else {
+                            do {
+                              d_param := get_or(d.cur, "param", null)
+                              d_body := get_or(d.cur, "body", null)
+                              if d_param == null || d_body == null {
+                                { out: { current: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(d["state"], "warning", "call: callee is not a function"), extra: 0 } }
+                              } else {
+                                u := funcs.unify_dependent_(funcs, at(d.elems, d.i), d_param, d["state"])
+                                if !u.ok {
+                                  { out: { current: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(u["state"], "error", "type mismatch"), extra: 0 } }
+                                } else {
+                                  { state: { cur: d_body, elems: d.elems, state: u["state"], i: d.i + 1 } }
+                                }
+                              }
+                            }
+                          }
+                        }
+                        dist_state := if dist.extra > 0 {
+                          tc_add_diagnostic(dist["state"], "error", "call: tuple argument has more elements than the arrow has domains")
+                        } else {
+                          dist["state"]
+                        }
+                        { state: { current: dist.current, state: dist_state, idx: st.idx + 1 } }
+                      } else {
                       arg_check := funcs.check_node_(funcs, st["state"], arg_idx, param)
                       param_name := get_or(st["current"], "param_name", "")
                       arg_term := arg_term_from_node(arg_check["state"], arg_idx)
@@ -10811,6 +10909,7 @@ do {
                         body
                       }
                       { state: { current: new_body, state: arg_check["state"], idx: st.idx + 1 } }
+                      }
                     }
                   }
                 }
@@ -11034,6 +11133,77 @@ do {
           child_idx := first_value(children)
           child_node := ast_node(s.ast, child_idx)
           child_kind := node_kind(child_node)
+          --- `export name: Sig` / `export name<a>: Sig` signature
+          --- exports (P-015; NBE `synth_export_judgment` signature
+          --- branch): the child is a `type-annot` whose subject names
+          --- the signature and whose annotation is the contract type.
+          --- The name binds in Γ (later annotations resolve `Sig`
+          --- like a `type.X :=` alias) — implicit `<a, …>` binders
+          --- scope rigidly over the annotation and wrap it in
+          --- `type.pi`s, mirroring the `assign` judgment.
+          if child_kind == "type-annot" {
+            do {
+              esubj_role := child_role_index(s, "type-annot", "subject")
+              eannot_role := child_role_index(s, "type-annot", "annot")
+              esubj_idx := if esubj_role != null { child_ref(s.ast, child_idx, esubj_role) } else { first_value(node_children(child_node)) }
+              eannot_idx := if eannot_role != null { child_ref(s.ast, child_idx, eannot_role) } else { at(node_children(child_node), 1) }
+              ehead := implicit_binder_head_(s, esubj_idx)
+              esubj_node := ast_node(s.ast, esubj_idx)
+              esubj_payload := node_payload(esubj_node)
+              ename := if ehead != null {
+                get_or(ehead, "name", "")
+              } else {
+                if type_of(esubj_payload) == "str" { esubj_payload } else { get_or(esubj_payload, "name", "") }
+              }
+              ebinders := if ehead != null { get_or(ehead, "binders", []) } else { [] }
+              if ename == "" {
+                { val: funcs.make_type("type.unit", {}), state: tc_add_diagnostic(s, "warning", "export: signature subject has no name") }
+              } else {
+                do {
+                  mark := tc_mark(s)
+                  old_results := get_or(s, "results", {})
+                  s_b := while { state: s, remaining: ebinders } {
+                    [st]~> if is_empty(st.remaining) {
+                      { out: st["state"] }
+                    } else {
+                      do {
+                        bn := get_or(first_value(st.remaining), "name", "")
+                        s1 := if bn == "" { st["state"] } else { tc_bind_result(st["state"], bn, funcs.make_type("var", set({}, "name", bn))) }
+                        s2 := if bn == "" { s1 } else { tc_extend(s1, bn, funcs.make_type("var", set({}, "name", bn))) }
+                        { state: { state: s2, remaining: drop(st.remaining, 1) } }
+                      }
+                    }
+                  }
+                  ann := funcs.synth_type_(funcs, s_b, eannot_idx)
+                  wrap := while { cur: ann.val, state: ann["state"], idx: len(ebinders) - 1 } {
+                    [st]~> if st.idx < 0 {
+                      { out: { typ: st.cur, state: st["state"] } }
+                    } else {
+                      do {
+                        b := at(ebinders, st.idx)
+                        bn := get_or(b, "name", "_i")
+                        sort_idx := get_or(b, "sort", null)
+                        pr := if sort_idx == null {
+                          do {
+                            m := tc_fresh_meta(st["state"])
+                            { val: meta_value(m.id), state: m["state"] }
+                          }
+                        } else {
+                          funcs.synth_type_(funcs, st["state"], sort_idx)
+                        }
+                        pi := set(set(set(set({}, "param", pr.val), "body", st.cur), "implicit", true), "binder", bn)
+                        pi2 := if type_tag(pr.val) == "type.family_app" { set(pi, "evidence", true) } else { pi }
+                        { state: { cur: pi2, state: pr["state"], idx: st.idx - 1 } }
+                      }
+                    }
+                  }
+                  s_ann := set(tc_restore(wrap["state"], mark), "results", old_results)
+                  extended := tc_extend(s_ann, ename, wrap.typ)
+                  { val: funcs.make_type("type.unit", {}), state: extended }
+                }
+              }
+            }
+          } else {
           if child_kind != "assign" {
             { val: funcs.make_type("type.unit", {}), state: tc_add_diagnostic(s, "warning", "export: expected an assignment for local export") }
           } else {
@@ -11041,6 +11211,7 @@ do {
               child_result := funcs.synth_node_(funcs, s, child_idx)
               { val: funcs.make_type("type.unit", {}), state: child_result["state"] }
             }
+          }
           }
         }
       }
@@ -11513,6 +11684,96 @@ do {
   }
   }
 
+  --- P-015 signature-domain reading: the params child of a `~>` type
+  --- arrow (`function` kind in annotation position) or the source of
+  --- a literal-dim-1 `~[1]~>` (`dim_arrow`) is a *domain spec*, not a
+  --- tuple value — `(A, B)`, `(A * B)`, bare `A * B`, or a single `A`.
+  --- `sig_mul_spine_` flattens a `binary.mul` node's left spine into
+  --- leaf node indices (NBE `product_operand_idxs`); `sig_domain_nodes_
+  --- returns the flat domain-element node list — paren children, with
+  --- a lone `binary.mul` child (or a bare `binary.mul` params node)
+  --- flattened to its spine; `sig_domain_types_` synthesizes each
+  --- element through `synth_type_`; `sig_arrow_type_` nests them as
+  --- `type.function{param, body}` right-to-left — the same encoding
+  --- `synth_function` produces for `(a, b) ~> …` implementations, so
+  --- contract and implementation unify structurally.
+  sig_mul_spine_ := [s, mul_idx]~> while { stack: [mul_idx], out: [] } {
+    [st]~> if is_empty(st.stack) {
+      { out: st.out }
+    } else {
+      do {
+        n := last(st.stack)
+        nnode := ast_node(s.ast, n)
+        nkids := node_children(nnode)
+        if node_kind(nnode) == "binary.mul" && len(nkids) >= 2 {
+          --- Push right then left so the left spine pops first.
+          { state: { stack: [...take(st.stack, len(st.stack) - 1), at(nkids, 1), at(nkids, 0)], out: st.out } }
+        } else {
+          { state: { stack: take(st.stack, len(st.stack) - 1), out: [...st.out, n] } }
+        }
+      }
+    }
+  }
+
+  sig_domain_nodes_ := [s, params_idx]~> do {
+    node := ast_node(s.ast, params_idx)
+    kind := node_kind(node)
+    children := node_children(node)
+    if kind == "paren" {
+      if len(children) == 1 && node_kind(ast_node(s.ast, first_value(children))) == "binary.mul" {
+        sig_mul_spine_(s, first_value(children))
+      } else {
+        children
+      }
+    } else {
+      if kind == "binary.mul" {
+        sig_mul_spine_(s, params_idx)
+      } else {
+        [params_idx]
+      }
+    }
+  }
+
+  sig_domain_types_ := [funcs, st, params_idx]~> do {
+    nodes := sig_domain_nodes_(st, params_idx)
+    acc := while { types: [], state: st, remaining: nodes } {
+      [w]~> if is_empty(w.remaining) {
+        { out: { types: w.types, state: w["state"] } }
+      } else {
+        do {
+          t := funcs.synth_type_(funcs, w["state"], first_value(w.remaining))
+          { state: { types: [...w.types, t.val], state: t["state"], remaining: drop(w.remaining, 1) } }
+        }
+      }
+    }
+    { types: acc.types, state: acc["state"] }
+  }
+
+  sig_arrow_type_ := [funcs, st, params_idx, body_idx]~> do {
+    dom := sig_domain_types_(funcs, st, params_idx)
+    body_t := funcs.synth_type_(funcs, dom["state"], body_idx)
+    --- `() ~> T` — the empty params list is the *unit* domain, matching
+    --- `synth_function`'s nullary reading.
+    doms := if is_empty(dom.types) { [funcs.make_type("type.unit", {})] } else { dom.types }
+    acc := while { i: len(doms), cur: body_t.val } {
+      [w]~> if w.i == 0 {
+        { out: w.cur }
+      } else {
+        { state: { i: w.i - 1, cur: funcs.make_type("type.function", set(set(set({}, "param", at(doms, w.i - 1)), "body", w.cur), "param_name", "")) } }
+      }
+    }
+    { val: acc, state: body_t["state"] }
+  }
+
+  --- `typeish_mul_leaf_` — a `binary.mul` spine leaf counts as a type
+  --- only when `synth_type_` yields a tagged type value (`type.*`,
+  --- `Arrow`, `App`, `List`, …); index terms (`var`, `Lam`, `Comp`,
+  --- `Bin`, payload numerics) keep the evaluable reading so call
+  --- arguments like `Vec(n * 2, a)` still evaluate as index
+  --- expressions (the model routes call args through `synth_type_`,
+  --- unlike NBE's `node_index_or_type` split).
+  typeish_mul_leaf_ := tag ~> tag != "" && tag != "var" && tag != "Lam" && tag != "Comp" && tag != "Bin" && tag != "If" && tag != "Call" && tag != "Null" && tag != "Pair"
+
   synth_type_impl_ := [funcs, st, node_idx]~> do {
     node := ast_node(st.ast, node_idx)
     kind := node_kind(node)
@@ -11889,14 +12150,152 @@ do {
                 }
               }
             } else {
+            if kind == "type-annot" {
+              --- `T : U` nested annotation in type position (P-015;
+              --- NBE `dep_synth_type` `type-annot` arm): the annotation
+              --- child is itself a type expression.
+              do {
+                tn := ast_node(st.ast, node_idx)
+                tchildren := node_children(tn)
+                tannot_role := child_role_index(st, "type-annot", "annot")
+                tannot_idx := if tannot_role != null {
+                  child_ref(st.ast, node_idx, tannot_role)
+                } else {
+                  if len(tchildren) >= 2 { at(tchildren, 1) } else { null }
+                }
+                if tannot_idx == null {
+                  { val: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(st, "warning", "synth_type: type-annot missing annotation child") }
+                } else {
+                  funcs.synth_type_(funcs, st, tannot_idx)
+                }
+              }
+            } else {
+            if kind == "function" {
+              --- `A ~> B` in annotation position (P-015; NBE
+              --- `dep_synth_type` `function` arm): a dependent function
+              --- type — the params child is a domain spec
+              --- (`sig_domain_nodes_`), the body child a codomain type.
+              do {
+                fn := ast_node(st.ast, node_idx)
+                fchildren := node_children(fn)
+                if len(fchildren) < 2 {
+                  { val: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(st, "warning", "synth_type: function type arrow needs params and body") }
+                } else {
+                  sig_arrow_type_(funcs, st, at(fchildren, 0), at(fchildren, 1))
+                }
+              }
+            } else {
+            if kind == "dim_arrow" || kind == "graded_arrow" {
+              --- `A ~[1]~> B` / `A ~[G]~> B` in annotation position
+              --- (P-015; NBE `dep_synth_type` `dim_arrow` arm): a
+              --- literal dimension-1 source is the dependent function
+              --- type — same nested `type.function` encoding as `~>`;
+              --- higher cells and graded arrows stay `Arrow` records
+              --- (endpoints read as *types* here, not terms).
+              do {
+                da := ast_node(st.ast, node_idx)
+                dchildren := node_children(da)
+                if len(dchildren) < 3 {
+                  { val: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(st, "warning", "synth_type: arrow type needs source, grade/dim, target") }
+                } else {
+                  do {
+                    dim_idx := at(dchildren, 1)
+                    dim_node0 := ast_node(st.ast, dim_idx)
+                    dim_node := if node_kind(dim_node0) == "paren" && len(node_children(dim_node0)) >= 1 {
+                      ast_node(st.ast, first_value(node_children(dim_node0)))
+                    } else {
+                      dim_node0
+                    }
+                    dim_payload := node_payload(dim_node)
+                    dim_val := if type_of(dim_payload) == "obj" { get_or(dim_payload, "value", null) } else { dim_payload }
+                    dim_lit := if node_kind(dim_node) == "value" && type_of(dim_val) == "num" { dim_val } else { null }
+                    if kind == "dim_arrow" && dim_lit == 1 {
+                      sig_arrow_type_(funcs, st, at(dchildren, 0), at(dchildren, 2))
+                    } else {
+                      do {
+                        src_t := funcs.synth_type_(funcs, st, at(dchildren, 0))
+                        mid_t := if kind == "graded_arrow" {
+                          funcs.mode_descriptor_(funcs, src_t["state"], dim_idx)
+                        } else {
+                          { val: funcs.make_type("type.number", {}), state: src_t["state"] }
+                        }
+                        tgt_t := funcs.synth_type_(funcs, mid_t["state"], at(dchildren, 2))
+                        { val: funcs.make_type("Arrow", set(set(set(set(set({}, "inputs", src_t.val), "grade", mid_t.val), "output", tgt_t.val), "dim", if kind == "dim_arrow" { dim_lit } else { 1 }), "mode", if kind == "graded_arrow" { mid_t.val } else { null })), state: tgt_t["state"] }
+                      }
+                    }
+                  }
+                }
+              }
+            } else {
+            if kind == "paren" {
+              --- `(A)` grouping / `(A, B)` tuple type / `()` unit in
+              --- annotation position (P-015; NBE `dep_synth_type`
+              --- `paren` arm — multi-child parens mint the positional
+              --- `type.array{elements}`).
+              do {
+                pn := ast_node(st.ast, node_idx)
+                pchildren := node_children(pn)
+                if is_empty(pchildren) {
+                  { val: funcs.make_type("type.unit", {}), state: st }
+                } else {
+                  if len(pchildren) == 1 {
+                    funcs.synth_type_(funcs, st, first_value(pchildren))
+                  } else {
+                    do {
+                      acc := while { vals: [], state: st, remaining: pchildren } {
+                        [w]~> if is_empty(w.remaining) {
+                          { out: { vals: w.vals, state: w["state"] } }
+                        } else {
+                          do {
+                            et := funcs.synth_type_(funcs, w["state"], first_value(w.remaining))
+                            { state: { vals: [...w.vals, et.val], state: et["state"], remaining: drop(w.remaining, 1) } }
+                          }
+                        }
+                      }
+                      { val: funcs.make_type("type.array", set({}, "elements", acc.vals)), state: acc["state"] }
+                    }
+                  }
+                }
+              }
+            } else {
+            if kind == "binary.mul" {
+              --- `A * B` product type in annotation position (P-015;
+              --- NBE `dep_synth_type` `binary.mul` arm) — but ONLY when
+              --- every spine leaf synthesizes to a type value; index
+              --- arithmetic like `Vec(n * 2, a)` keeps the evaluable
+              --- reading (see `typeish_mul_leaf_`).
+              do {
+                leaves := sig_mul_spine_(st, node_idx)
+                probe := while { vals: [], ok: true, state: st, remaining: leaves } {
+                  [w]~> if is_empty(w.remaining) || !w.ok {
+                    { out: { vals: w.vals, ok: w.ok, state: w["state"] } }
+                  } else {
+                    do {
+                      et := funcs.synth_type_(funcs, w["state"], first_value(w.remaining))
+                      { state: { vals: [...w.vals, et.val], ok: typeish_mul_leaf_(type_tag(et.val)), state: et["state"], remaining: drop(w.remaining, 1) } }
+                    }
+                  }
+                }
+                if probe.ok {
+                  { val: funcs.make_type("type.array", set({}, "elements", probe.vals)), state: probe["state"] }
+                } else {
+                  funcs.eval_node_(funcs, probe["state"], node_idx)
+                }
+              }
+            } else {
             do {
               left_role := child_role_index(st, kind, "left")
-              is_evaluable := kind == "paren" || kind == "if" || kind == "array" || left_role != null
+              is_evaluable := kind == "if" || kind == "array" || left_role != null
               if is_evaluable {
                 funcs.eval_node_(funcs, st, node_idx)
               } else {
                 { val: funcs.make_type("type.unknown", {}), state: tc_add_diagnostic(st, "warning", "synth_type: unsupported annotation kind: " + kind) }
               }
+            }
+            }
+            }
+            }
+            }
             }
             }
             }
