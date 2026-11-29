@@ -750,17 +750,21 @@ pub static MODULES: &[ModuleSpec] = &[
         values: &[],
         registry: None,
     },
-    // ── result (former plugin-lib-result) — pure handl over `__tag__` ──
-    // `result.ok`/`result.err` mint `{"__tag__": "ok"/"err", "value": _0}`
-    // records via `hash_map.set` (the `tag.tag` producer was deleted —
-    // ADR-0152 §Migration), so the `hash_map` module must resolve through
-    // the ambient [`ModuleResolver`]. The injected global table lookup
-    // resolves it through the resolver passed to `module_with`
-    // (e.g. kit-canonical's `StdlibResolver`).
+    // ── result (former plugin-lib-result) — pure handl, canonical
+    // `__ctor__` encoding (ADR-0152 §2; P-014 grew the combinator API:
+    // is_ok/is_err/map/map_err/and_then/or_else/unwrap/or_raise/
+    // unwrap_or/unwrap_or_else/from_tag). `ok`/`err` mint the
+    // `{"__ctor__": …}` records, so `match` dispatches on ctor-sym
+    // identity; the combinators also accept the legacy
+    // `{"__tag__": "ok"|"err"}` shape `ffi.load`/`ffi.sym` still mint.
     ModuleSpec {
         name: "result",
         hnl: include_str!(concat!(env!("OUT_DIR"), "/lib-result/src/index.hnl")),
-        funcs: &["Result", "ok", "err"],
+        funcs: &[
+            "Result", "ok", "err", "is_ok", "is_err", "map", "map_err",
+            "and_then", "or_else", "unwrap", "or_raise", "unwrap_or",
+            "unwrap_or_else", "from_tag",
+        ],
         ops: &[],
         values: &[],
         registry: None,
